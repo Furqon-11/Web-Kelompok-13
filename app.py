@@ -1,19 +1,5 @@
-"""
-ML Model Studio - Kelompok 13
-Aplikasi Streamlit untuk mencoba model Machine Learning hasil praktikum kelompok.
-
-Anggota:
-  1. Moh. Furqon Trifansyah
-  2. Muhammad Abdurrohman
-  3. Ahmad Jihan Syah Fawa
-
-Semua model dilatih ulang saat aplikasi dibuka, memakai dataset di folder data/
-dan pengaturan yang sama dengan notebook praktikum (split, random_state, nilai K).
-"""
 from pathlib import Path
-
 import matplotlib
-
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
@@ -46,9 +32,7 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# ----------------------------------------------------------------------------
-# Gaya tampilan
-# ----------------------------------------------------------------------------
+# (Gaya tampilan)
 st.markdown(
     """
 <style>
@@ -84,12 +68,9 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# ----------------------------------------------------------------------------
-# Spesifikasi dataset
-# ----------------------------------------------------------------------------
+# (Spesifikasi dataset)
 def feat(col, label, kind="float", step=1.0, fmt="%.2f", lo=None, hi=None):
     return dict(col=col, label=label, kind=kind, step=step, fmt=fmt, lo=lo, hi=hi)
-
 
 DS = {
     "balance": dict(
@@ -161,7 +142,7 @@ DS = {
     ),
 }
 
-# algoritma -> daftar kunci dataset
+# (algoritma -> daftar kunci dataset)
 ALGOS = {
     "K-Nearest Neighbors (KNN)": dict(key="knn", datasets=["balance", "iris"]),
     "Gaussian Naive Bayes": dict(key="gnb", datasets=["balance", "iris"]),
@@ -172,7 +153,7 @@ ALGO_INFO = {
     "knn": ("Classification", "Instance-based classifier yang memakai jarak Euclidean pada K tetangga terdekat."),
     "gnb": ("Classification", "Probabilistic classifier berbasis Teorema Bayes dengan asumsi distribusi Gaussian."),
     "lr": ("Regression", "Model regresi linear berganda untuk memprediksi nilai numerik kontinu."),
-    "kmeans": ("Clustering", "Unsupervised clustering K-Means dengan K = 3 pada data Iris tanpa memakai label."),
+    "kmeans": ("Clustering", "Unsupervised clustering K-Means pada data Iris tanpa memakai label. Jumlah cluster (K) bisa diatur."),
 }
 ALGO_TITLE = {
     "knn": "K-Nearest Neighbors (KNN)",
@@ -180,6 +161,9 @@ ALGO_TITLE = {
     "lr": "Linear Regression",
     "kmeans": "K-Means Clustering",
 }
+# (Nilai K bawaan (sesuai notebook / hitungan praktikum)
+DEFAULT_K = {("knn", "balance"): 14, ("knn", "iris"): 5, ("kmeans", "iris"): 3}
+K_RANGE = {"knn": (1, 19), "kmeans": (2, 10)}
 ALL_MODELS = [
     ("knn", "balance"), ("knn", "iris"),
     ("gnb", "balance"), ("gnb", "iris"),
@@ -187,10 +171,7 @@ ALL_MODELS = [
     ("kmeans", "iris"),
 ]
 
-
-# ----------------------------------------------------------------------------
-# Memuat data
-# ----------------------------------------------------------------------------
+# (Memuat data)
 @st.cache_data
 def load_df(ds: str) -> pd.DataFrame:
     if ds == "balance":
@@ -203,7 +184,6 @@ def load_df(ds: str) -> pd.DataFrame:
     df.columns = DS["concrete"]["cols"] + [DS["concrete"]["target"]]
     return df
 
-
 def feature_range(ds: str, f: dict):
     df = load_df(ds)
     lo = f["lo"] if f["lo"] is not None else df[f["col"]].min()
@@ -212,10 +192,7 @@ def feature_range(ds: str, f: dict):
         return int(lo), int(hi)
     return float(lo), float(hi)
 
-
-# ----------------------------------------------------------------------------
-# Melatih model (mengikuti pengaturan notebook)
-# ----------------------------------------------------------------------------
+# (Melatih model (mengikuti pengaturan notebook)
 def split_xy(ds, test_size, random_state, dedupe=False, scale=False):
     df = load_df(ds)
     if dedupe:
@@ -228,21 +205,48 @@ def split_xy(ds, test_size, random_state, dedupe=False, scale=False):
         X = MinMaxScaler().fit_transform(X)
     return train_test_split(X, y, test_size=test_size, random_state=random_state)
 
-
 def classifier_report(y_test, y_pred, labels):
     rep = classification_report(y_test, y_pred, labels=labels, zero_division=0, output_dict=True)
     return pd.DataFrame(rep).T.round(2)
 
+@st.cache_data
+def knn_scan(ds: str):
+    """Akurasi KNN untuk K = 1 sampai 19 (sama dengan pencarian K di notebook)."""
+    Xtr, Xte, ytr, yte = split_xy(ds, 0.2, 0, scale=(ds == "iris"))
+    accs = []
+    for kk in range(1, 20):
+        m = KNeighborsClassifier(n_neighbors=kk, metric="euclidean").fit(Xtr, ytr)
+        accs.append(float(accuracy_score(yte, m.predict(Xte))))
+    return accs
+
+@st.cache_data
+def kmeans_scan():
+    """Inertia (K = 1..10) dan Silhouette (K = 2..10) untuk K-Means pada Iris."""
+    X = load_df("iris")[DS["iris"]["cols"]].to_numpy()
+    inertias, sils = [], {}
+    for kk in range(1, 11):
+        km = KMeans(n_clusters=kk, n_init=10, random_state=42).fit(X)
+        inertias.append(float(km.inertia_))
+        if kk >= 2:
+            sils[kk] = float(silhouette_score(X, km.labels_))
+    return inertias, sils
+
+def best_k_for(algo: str, ds: str) -> int:
+    if algo == "knn":
+        accs = knn_scan(ds)
+        return int(np.argmax(accs)) + 1  # K pertama dengan akurasi tertinggi
+    _, sils = kmeans_scan()
+    return max(sils, key=sils.get)
 
 @st.cache_resource
-def build(algo: str, ds: str) -> dict:
+def build(algo: str, ds: str, k: int = 0) -> dict:
     spec = DS[ds]
     B = dict(algo=algo, ds=ds, task=ALGO_INFO[algo][0])
 
     if algo in ("knn", "gnb"):
         if algo == "knn":
             test = 0.2
-            k = 14 if ds == "balance" else 5
+            k = k or DEFAULT_K[(algo, ds)]
             model = KNeighborsClassifier(n_neighbors=k, metric="euclidean")
             B["param"] = f"K = {k}"
             B["k"] = k
@@ -267,11 +271,8 @@ def build(algo: str, ds: str) -> dict:
         B["perf"] = f"Akurasi {B['acc'] * 100:.2f}%"
         B["badges"] = [f"Akurasi: {B['acc'] * 100:.2f}%", B["param"], f"Split: {B['split']}"]
         if algo == "knn":
-            accs = []
-            for kk in range(1, 20):
-                m = KNeighborsClassifier(n_neighbors=kk, metric="euclidean").fit(Xtr, ytr)
-                accs.append(accuracy_score(yte, m.predict(Xte)))
-            B["k_accs"] = accs
+            B["k_accs"] = knn_scan(ds)
+            B["best_k"] = int(np.argmax(B["k_accs"])) + 1
 
     elif algo == "lr":
         Xtr, Xte, ytr, yte = split_xy(ds, 0.2, 0 if ds == "house" else 42, dedupe=(ds == "concrete"))
@@ -290,39 +291,32 @@ def build(algo: str, ds: str) -> dict:
         B["badges"] = [f"R²: {B['r2']:.4f}", f"MAE: {B['mae']:.2f} {unit}", "Split: 80% : 20%"]
 
     else:  # kmeans (Iris)
+        k = k or DEFAULT_K[("kmeans", ds)]
         df = load_df("iris")
         X = df[spec["cols"]].to_numpy()
-        km = KMeans(n_clusters=3, n_init=10, random_state=42).fit(X)
+        km = KMeans(n_clusters=k, n_init=10, random_state=42).fit(X)
         labels = km.labels_
-        sil = silhouette_score(X, labels)
-        inertias = [
-            KMeans(n_clusters=kk, n_init=10, random_state=42).fit(X).inertia_
-            for kk in range(1, 11)
-        ]
+        inertias, sils = kmeans_scan()
         ct = pd.crosstab(pd.Series(labels, name="Cluster"), df["class"].astype(str))
         dominant = {int(c): ct.loc[c].idxmax() for c in ct.index}
         B.update(
-            model=km, labels_=labels, sil=sil, inertias=inertias, crosstab=ct,
-            dominant=dominant, n_train=len(X), n_test=0, split="100% Data", param="K = 3",
+            model=km, labels_=labels, sil=sils[k], inertias=inertias, sils=sils,
+            best_k=max(sils, key=sils.get), k=k, crosstab=ct, dominant=dominant,
+            n_train=len(X), n_test=0, split="100% Data", param=f"K = {k}",
         )
-        B["perf"] = f"Silhouette {sil:.4f}"
-        B["badges"] = [f"Silhouette: {sil:.4f}", "K = 3", "Data: 100%"]
+        B["perf"] = f"Silhouette {sils[k]:.4f}"
+        B["badges"] = [f"Silhouette: {sils[k]:.4f}", f"K = {k}", "Data: 100%"]
     return B
 
-
-# ----------------------------------------------------------------------------
-# Fungsi bantu tampilan
-# ----------------------------------------------------------------------------
+# (Fungsi bantu tampilan)
 def show(fig):
     st.pyplot(fig)
     plt.close(fig)
-
 
 def style_axes(ax):
     for side in ("top", "right"):
         ax.spines[side].set_visible(False)
     ax.tick_params(labelsize=8)
-
 
 def plot_input_vs_mean(ds, values):
     df = load_df(ds)
@@ -346,7 +340,6 @@ def plot_input_vs_mean(ds, values):
     fig.tight_layout()
     return fig
 
-
 def plot_confusion(cm, labels, title):
     fig, ax = plt.subplots(figsize=(4.2, 3.6))
     im = ax.imshow(cm, cmap="Blues")
@@ -367,12 +360,13 @@ def plot_confusion(cm, labels, title):
     fig.tight_layout()
     return fig
 
-
-def plot_k(accs, best_k, title):
+def plot_k(accs, k, title, best_k=None):
     ks = list(range(1, len(accs) + 1))
     fig, ax = plt.subplots(figsize=(5.2, 3.6))
     ax.plot(ks, accs, marker="o", color=INDIGO, markersize=4)
-    ax.scatter([best_k], [accs[best_k - 1]], color="#ef4444", zorder=3, label=f"K dipakai = {best_k}")
+    ax.scatter([k], [accs[k - 1]], color="#ef4444", zorder=3, s=60, label=f"K dipakai = {k}")
+    if best_k is not None and best_k != k:
+        ax.scatter([best_k], [accs[best_k - 1]], color="#10b981", zorder=3, s=60, label=f"K terbaik = {best_k}")
     ax.set_xticks(ks)
     ax.set_xlabel("Nilai K", fontsize=9)
     ax.set_ylabel("Akurasi", fontsize=9)
@@ -382,7 +376,6 @@ def plot_k(accs, best_k, title):
     style_axes(ax)
     fig.tight_layout()
     return fig
-
 
 def plot_actual_pred(B, title):
     y, p = B["y_test"], B["y_pred"]
@@ -398,7 +391,6 @@ def plot_actual_pred(B, title):
     fig.tight_layout()
     return fig
 
-
 def plot_residual(B):
     res = B["y_test"] - B["y_pred"]
     fig, ax = plt.subplots(figsize=(4.4, 3.8))
@@ -411,14 +403,14 @@ def plot_residual(B):
     fig.tight_layout()
     return fig
 
-
 def plot_clusters(B, point=None):
     df = load_df("iris")
     fig, ax = plt.subplots(figsize=(5.6, 3.8))
-    for c in range(3):
+    cmap = plt.get_cmap("tab10")
+    for c in range(B["k"]):
         m = B["labels_"] == c
         ax.scatter(df.loc[m, "petal_length"], df.loc[m, "petal_width"], s=16,
-                   color=CLUSTER_COLORS[c], alpha=0.7, label=f"Cluster {c}")
+                   color=cmap(c), alpha=0.7, label=f"Cluster {c}")
     cent = B["model"].cluster_centers_
     ax.scatter(cent[:, 2], cent[:, 3], marker="X", s=130, color="black", label="Centroid")
     if point is not None:
@@ -431,12 +423,11 @@ def plot_clusters(B, point=None):
     fig.tight_layout()
     return fig
 
-
 def plot_elbow(B):
     ks = list(range(1, len(B["inertias"]) + 1))
     fig, ax = plt.subplots(figsize=(5.2, 3.6))
     ax.plot(ks, B["inertias"], marker="o", color=INDIGO, markersize=4)
-    ax.scatter([3], [B["inertias"][2]], color="#ef4444", zorder=3, label="K = 3")
+    ax.scatter([B["k"]], [B["inertias"][B["k"] - 1]], color="#ef4444", zorder=3, label=f"K dipakai = {B['k']}")
     ax.set_xticks(ks)
     ax.set_xlabel("Jumlah cluster (K)", fontsize=9)
     ax.set_ylabel("Inertia", fontsize=9)
@@ -447,6 +438,24 @@ def plot_elbow(B):
     fig.tight_layout()
     return fig
 
+def plot_silhouette(B):
+    ks = list(B["sils"].keys())
+    vals = [B["sils"][kk] for kk in ks]
+    fig, ax = plt.subplots(figsize=(5.2, 3.6))
+    ax.plot(ks, vals, marker="o", color=INDIGO, markersize=4)
+    ax.scatter([B["k"]], [B["sils"][B["k"]]], color="#ef4444", zorder=3, s=60, label=f"K dipakai = {B['k']}")
+    if B["best_k"] != B["k"]:
+        ax.scatter([B["best_k"]], [B["sils"][B["best_k"]]], color="#10b981", zorder=3, s=60,
+                   label=f"K terbaik = {B['best_k']}")
+    ax.set_xticks(ks)
+    ax.set_xlabel("Jumlah cluster (K)", fontsize=9)
+    ax.set_ylabel("Silhouette score", fontsize=9)
+    ax.set_title("Silhouette untuk Tiap K", fontsize=10)
+    ax.legend(fontsize=8, frameon=False)
+    ax.grid(alpha=0.25)
+    style_axes(ax)
+    fig.tight_layout()
+    return fig
 
 def prob_bars(pairs):
     html = ""
@@ -457,10 +466,7 @@ def prob_bars(pairs):
         )
     return html
 
-
-# ----------------------------------------------------------------------------
-# Sidebar
-# ----------------------------------------------------------------------------
+# (Sidebar)
 with st.sidebar:
     st.markdown('<p class="side-title">ML Model Studio</p>', unsafe_allow_html=True)
     st.markdown(
@@ -477,6 +483,22 @@ with st.sidebar:
         key=f"dataset_{algo}",
     )
     ds = next(d for d in ds_options if DS[d]["name"] == ds_label)
+    # (Pengaturan K (hanya KNN dan K-Means)
+    k_value = 0
+    if algo in K_RANGE:
+        kmin, kmax = K_RANGE[algo]
+        kkey = f"k_{algo}_{ds}"
+        k_default = DEFAULT_K[(algo, ds)]
+        k_best = best_k_for(algo, ds)
+        if kkey not in st.session_state:
+            st.session_state[kkey] = k_default
+        st.markdown('<p class="side-label" style="margin-top:10px">PENGATURAN K</p>', unsafe_allow_html=True)
+        k_value = st.number_input("Nilai K", min_value=kmin, max_value=kmax, step=1, key=kkey)
+        st.button(
+            f"Gunakan K Terbaik (K = {k_best})",
+            on_click=lambda key=kkey, v=k_best: st.session_state.__setitem__(key, v),
+            key=f"bestk_{algo}_{ds}", use_container_width=True,
+        )
     kind, desc = ALGO_INFO[algo]
     st.markdown(
         f'<span class="badge blue" style="margin-left:0">{kind}</span>'
@@ -492,13 +514,11 @@ with st.sidebar:
         "3. Ahmad Jihan Syah Fawa"
     )
 
-B = build(algo, ds)
+B = build(algo, ds, int(k_value))
 spec = DS[ds]
-mid = f"{algo}_{ds}"
+mid = f"{algo}_{ds}_k{B.get('k', 0)}"
 
-# ----------------------------------------------------------------------------
-# Judul
-# ----------------------------------------------------------------------------
+# (Judul)
 c_title, c_badge = st.columns([3, 2])
 with c_title:
     st.title(f"{ALGO_TITLE[algo]} - {spec['name'].split(' (')[0]}")
@@ -509,10 +529,7 @@ with c_badge:
     )
 st.caption(desc)
 
-
-# ----------------------------------------------------------------------------
-# Input fitur
-# ----------------------------------------------------------------------------
+# (Input fitur)
 def in_key(col):
     return f"in_{ds}_{col}"
 
@@ -563,9 +580,7 @@ with st.container(border=True):
                 )
     st.button("Run Prediction", type="primary", on_click=run_prediction, key=f"run_btn_{mid}")
 
-# ----------------------------------------------------------------------------
-# Output prediksi + visualisasi
-# ----------------------------------------------------------------------------
+# (Output prediksi + visualisasi)
 out_l, out_r = st.columns([1, 1.15])
 run_vals = st.session_state.get(f"run_{mid}")
 
@@ -639,7 +654,7 @@ with out_l:
                 d = np.linalg.norm(km.cluster_centers_ - x, axis=1)
                 share = (1 / np.maximum(d, 1e-9)) / (1 / np.maximum(d, 1e-9)).sum()
                 pairs = sorted(
-                    [(f"Cluster {i} ({B['dominant'][i]}) - jarak {d[i]:.2f}", float(share[i])) for i in range(3)],
+                    [(f"Cluster {i} ({B['dominant'][i]}) - jarak {d[i]:.2f}", float(share[i])) for i in range(B["k"])],
                     key=lambda t: -t[1],
                 )
                 st.markdown("**Kedekatan ke Centroid**")
@@ -659,9 +674,7 @@ with out_r:
             if run_vals is None:
                 st.caption("Menampilkan nilai input saat ini. Klik Run Prediction untuk hasil prediksi.")
 
-# ----------------------------------------------------------------------------
-# Grafik evaluasi
-# ----------------------------------------------------------------------------
+# (Grafik evaluasi)
 st.subheader("Grafik Evaluasi Training")
 with st.container(border=True):
     if B["task"] == "Classification":
@@ -672,8 +685,14 @@ with st.container(border=True):
         g1, g2 = st.columns(2)
         with g1:
             if algo == "knn":
-                show(plot_k(B["k_accs"], B["k"], f"Pencarian K Optimal (K={B['k']})"))
-                st.caption("Pencarian K Optimal - KNN (K = 1 sampai 19)")
+                show(plot_k(B["k_accs"], B["k"], f"Pencarian K Optimal (K={B['k']})", B["best_k"]))
+                top = max(B["k_accs"])
+                tied = [i + 1 for i, a in enumerate(B["k_accs"]) if a == top]
+                st.caption(
+                    f"Pencarian K Optimal - KNN (K = 1 sampai 19). Akurasi tertinggi {top:.4f} dicapai pada "
+                    f"K = {', '.join(map(str, tied))}. Tombol K Terbaik memilih yang pertama (K = {B['best_k']}). "
+                    f"Akurasi pada K = {B['k']}: {B['k_accs'][B['k'] - 1]:.4f}."
+                )
             else:
                 show(plot_confusion(B["cm"], B["labels"], "Confusion Matrix"))
                 st.caption(f"Confusion Matrix - Gaussian NB ({spec['name']})")
@@ -712,22 +731,27 @@ with st.container(border=True):
     else:
         m1, m2, m3 = st.columns(3)
         m1.metric("Silhouette Score", f"{B['sil']:.4f}")
-        m2.metric("Inertia (K = 3)", f"{B['inertias'][2]:.2f}")
+        m2.metric(f"Inertia (K = {B['k']})", f"{B['inertias'][B['k'] - 1]:.2f}")
         m3.metric("Jumlah Data", B["n_train"])
         g1, g2 = st.columns(2)
         with g1:
             show(plot_elbow(B))
         with g2:
-            st.markdown("**Cluster vs Kelas Asli**")
-            st.dataframe(B["crosstab"])
+            show(plot_silhouette(B))
+        st.markdown("**Cluster vs Kelas Asli**")
+        st.dataframe(B["crosstab"])
+        st.caption(
+            "K-Means tidak memakai label saat belajar. Tabel ini hanya membandingkan hasil cluster "
+            "dengan jenis bunga sebenarnya."
+        )
+        if B["best_k"] != 3:
             st.caption(
-                "K-Means tidak memakai label saat belajar. Tabel ini hanya membandingkan hasil cluster "
-                "dengan jenis bunga sebenarnya."
+                f"Silhouette tertinggi ada di K = {B['best_k']} ({B['sils'][B['best_k']]:.4f}), tetapi data Iris "
+                f"sebenarnya terdiri dari 3 jenis bunga, sehingga praktikum memakai K = 3 "
+                f"(Silhouette {B['sils'][3]:.4f}). Silakan coba K lain dari sidebar."
             )
 
-# ----------------------------------------------------------------------------
-# Referensi dataset & ringkasan
-# ----------------------------------------------------------------------------
+# (Referensi dataset & ringkasan)
 with st.expander("Dataset & Feature Reference"):
     df = load_df(ds)
     st.write(f"Total baris: {df.shape[0]} | Total kolom: {df.shape[1]}")
